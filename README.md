@@ -50,6 +50,6 @@ namespace (NetworkPolicy); the sign-in port 8000 is routed at
 
 ## Update dependencies
 
-```
-uv pip compile --generate-hashes --universal --python-version 3.12 requirements.in -o requirements.txt --no-header
-```
+Dependencies live in the image `ghcr.io/cyrahs/nas-mcp:netcup`, built from
+`netcup/requirements.txt` in [cyrahs/nas-mcp](https://github.com/cyrahs/nas-mcp)
+(see its README to regenerate the lock). Flux rolls the pod when the tag moves.
