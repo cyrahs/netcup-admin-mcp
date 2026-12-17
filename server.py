@@ -73,7 +73,9 @@ ALLOWED_HOSTS = [
     if h.strip()
 ]
 KEEPALIVE_SECONDS = 12 * 3600
-TASK_WAIT_SECONDS = 90
+# How long write tools follow an async SCP task before returning it as is
+# (get_task reads it later). The Cloudflare MCP portal stops a call at 60 s.
+TASK_WAIT_SECONDS = int(os.environ.get("TASK_WAIT_SECONDS", "90"))
 HTTP_TIMEOUT = 30.0
 MAC_RE = re.compile(r"^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$")
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{8,64}$")
@@ -408,7 +410,7 @@ WRITE_TOOLS = [
     reapply_interface_firewall, set_rdns, delete_rdns, set_server_state,
 ]
 
-INSTRUCTIONS = """netcup Server Control Panel (SCP) for the account that hosts the k3s nodes nas-us,
+INSTRUCTIONS = f"""netcup Server Control Panel (SCP) for the account that hosts the k3s nodes nas-us,
 nas-us-1 and nas-us-2. Read tools: servers, interfaces, firewall state and policies, tasks, metrics,
 logs, vLANs, rDNS. Write tools: firewall policies and their assignment to interfaces, rDNS, power
 state. Use write tools only for what the user asked for.
@@ -416,7 +418,8 @@ state. Use write tools only for what the user asked for.
 netcup firewall model: rules live in policies (list_firewall_policies); each public interface of a
 server (list_interfaces, by MAC) has a list of attached policies plus an implicit rule
 (get_interface_firewall). Updates replace whole lists: read first, change, write back. Firewall
-and power changes run as async tasks; the write tools wait up to 90 s and return the task."""
+and power changes run as async tasks; the write tools wait up to {TASK_WAIT_SECONDS} s and return the task; if it is
+still running then, follow it with get_task."""
 
 
 def _audited(fn: Any) -> Any:

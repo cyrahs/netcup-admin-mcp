@@ -38,7 +38,9 @@ what is exposed.
 netcup firewall model: rules live in policies; each public interface (by MAC)
 has a list of attached user policies and copied policies plus an implicit
 ingress/egress rule. Updates replace whole lists. Firewall and power changes
-are async SCP tasks; the write tools wait up to 90 s and return the task
+are async SCP tasks; the write tools wait up to `TASK_WAIT_SECONDS` (45 s in
+`deployment.yaml`, under the Cloudflare portal's 60 s limit) and return the task,
+which `get_task` follows from there
 (LiteLLM `timeout: 150`). Every call is logged with its arguments
 (`kubectl -n mcp logs deploy/netcup`).
 
