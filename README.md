@@ -1,30 +1,52 @@
-# netcup_ops
+# netcup-admin-mcp
 
-MCP access to the netcup Server Control Panel (SCP) for the account that hosts
-nas-us, nas-us-1 and nas-us-2, through the LiteLLM gateway
-(`https://llm.s117.me/mcp/netcup_ops`). `server.py` is a small bridge on the
-official `mcp` SDK; there is no upstream server worth running (netcup's own
+MCP server for the netcup Server Control Panel (SCP) REST API: servers,
+firewall policies, rDNS, power state, tasks, metrics and logs. `server.py` is
+a small bridge on the official `mcp` SDK (Streamable HTTP). netcup's own
 `/api/v1/openapi/mcp` only explains the API, and the community servers are
-stdio-only with a generic "call any endpoint" tool).
+stdio-only with a generic "call any endpoint" tool.
+
+Image: `ghcr.io/<owner>/netcup-admin-mcp`, tags `latest` (moves with `main`)
+and `sha-<commit>`, built by `.github/workflows/build.yml`. Deployed from
+[charys117/nas-gitops](https://github.com/charys117/nas-gitops): the cluster
+copy in `apps/mcp/netcup` and the Fly.io copy in `fly/mcp`.
+
+## Run
+
+| Port | Serves |
+|---|---|
+| 8000 | sign-in page (`LOGIN_BASE_PATH` + `/`), `/healthz`, `POST /auth/keepalive` |
+| 8001 | MCP at `/mcp` |
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `DATA_DIR` | `/data` | where the refresh token lives (`netcup.json`, 0600); mount a volume |
+| `LOGIN_BASE_PATH` | empty | path prefix of the sign-in page behind a proxy |
+| `LOGIN_PORT` / `MCP_PORT` | `8000` / `8001` | listen ports |
+| `MCP_ALLOWED_HOSTS` | see `server.py` | Host headers the MCP transport accepts (others get 421) |
+| `SIGNIN_HINT` | `https://mcp.s117.me/netcup` | where tool errors tell you to sign in |
+| `TASK_WAIT_SECONDS` | `90` | how long write tools wait for an SCP task |
+| `NETCUP_BASE_URL` | `https://www.servercontrolpanel.de` | SCP base URL |
+
+The sign-in port has no auth of its own: keep it private or behind an
+access proxy.
 
 ## Sign-in
 
 The SCP REST API only accepts OIDC tokens from its Keycloak realm, obtained
 with a device-code login using the CCP customer number. There are no API keys
-and no scoped sub-users. Open <https://mcp.s117.me/netcup>, press **Sign in
-with netcup**, open the link and confirm the code. The bridge keeps only the
-offline refresh token, in `/data/netcup.json` (0600) on the `netcup-data`
-PVC.
+and no scoped sub-users. Open the sign-in page, press **Sign in with netcup**,
+open the link and confirm the code. The server keeps only the offline refresh
+token, in `$DATA_DIR/netcup.json`.
 
-netcup drops an offline token after 30 days without use, so the bridge
+netcup drops an offline token after 30 days without use, so the server
 refreshes it once the last refresh is 12 hours old (checked by wall clock every
-10 minutes; `POST /auth/keepalive` does the same on demand, for the Fly copy in
-`fly/` that sleeps between calls). If it is ever revoked or expired, tool calls say
-so and the portal card turns red; sign in again. **Sign out** revokes the
-token at netcup and deletes it.
+10 minutes; `POST /auth/keepalive` does the same on demand, for copies that
+sleep between calls). If it is ever revoked or expired, tool calls say so;
+sign in again. **Sign out** revokes the token at netcup and deletes it.
 
-Optional hardening: in the SCP, restrict REST API access to the three nodes'
-public IPs (the pod can run on any of them).
+Optional hardening: in the SCP, restrict REST API access to the egress IPs
+the server runs from.
 
 ## Tools
 
@@ -40,20 +62,18 @@ what is exposed.
 netcup firewall model: rules live in policies; each public interface (by MAC)
 has a list of attached user policies and copied policies plus an implicit
 ingress/egress rule. Updates replace whole lists. Firewall and power changes
-are async SCP tasks; the write tools wait up to `TASK_WAIT_SECONDS` (45 s in
-`deployment.yaml`, under the Cloudflare portal's 60 s limit) and return the task,
-which `get_task` follows from there
-(LiteLLM `timeout: 150`). Every call is logged with its arguments
-(`kubectl -n mcp logs deploy/netcup`).
-
-## Network
-
-The MCP port (8001, Service port 80) is reachable only from the `litellm`
-namespace (NetworkPolicy); the sign-in port 8000 is routed at
-`mcp.s117.me/netcup` behind Cloudflare Access.
+are async SCP tasks; the write tools wait up to `TASK_WAIT_SECONDS` (set it to 45 s behind a
+Cloudflare MCP portal, whose limit is 60 s) and return the task,
+which `get_task` follows from there. Every call is logged with its arguments.
 
 ## Update dependencies
 
-Dependencies live in the image `ghcr.io/cyrahs/nas-mcp:netcup`, built from
-`netcup/requirements.txt` in [cyrahs/nas-mcp](https://github.com/cyrahs/nas-mcp)
-(see its README to regenerate the lock). Flux rolls the pod when the tag moves.
+Edit `requirements.in`, then regenerate the hash-locked `requirements.txt`:
+
+```sh
+uv pip compile --generate-hashes --universal --python-version 3.12 requirements.in -o requirements.txt --no-header
+```
+
+History: `server.py` and this README come from `apps/mcp/netcup` in
+charys117/nas-gitops (history kept); the lock file from `netcup/` in
+cyrahs/nas-mcp.

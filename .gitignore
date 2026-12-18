@@ -1,0 +1,12 @@
+# Local credentials: never commit env or key files
+.env
+.env.*
+*.env
+.envrc
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
