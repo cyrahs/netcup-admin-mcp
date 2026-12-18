@@ -17,7 +17,9 @@ offline refresh token, in `/data/netcup.json` (0600) on the `netcup-data`
 PVC.
 
 netcup drops an offline token after 30 days without use, so the bridge
-refreshes it every 12 hours. If it is ever revoked or expired, tool calls say
+refreshes it once the last refresh is 12 hours old (checked by wall clock every
+10 minutes; `POST /auth/keepalive` does the same on demand, for the Fly copy in
+`fly/` that sleeps between calls). If it is ever revoked or expired, tool calls say
 so and the portal card turns red; sign in again. **Sign out** revokes the
 token at netcup and deletes it.
 

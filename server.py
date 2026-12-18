@@ -16,6 +16,8 @@ that prefix):
   /auth/poll        try to finish it (POST, the page polls)
   /auth/logout      revoke and delete the stored token (POST)
   /auth/status      {"connected": bool} for the mcp.s117.me landing page
+  /auth/keepalive   refresh the token if the last refresh is over 12 h old
+                    (POST; for hosts that sleep, e.g. the Fly copy in fly/mcp)
   /healthz          liveness/readiness
 
 Port 8001 (in-cluster only, LiteLLM; NetworkPolicy):
@@ -23,7 +25,9 @@ Port 8001 (in-cluster only, LiteLLM; NetworkPolicy):
 
 The refresh token sits in $DATA_DIR/netcup.json (0600) on the PVC. netcup
 drops an offline token after 30 days without use, so a background task
-refreshes it every 12 hours. Every tool call is logged with its arguments.
+refreshes it once the last refresh is 12 hours old, checked by wall clock every
+KEEPALIVE_CHECK_SECONDS (a suspended VM's sleep timers do not count the time it
+was suspended). Every tool call is logged with its arguments.
 """
 
 from __future__ import annotations
@@ -73,6 +77,9 @@ ALLOWED_HOSTS = [
     if h.strip()
 ]
 KEEPALIVE_SECONDS = 12 * 3600
+KEEPALIVE_CHECK_SECONDS = 600
+# Where tool errors send Max to sign in (the Fly copy has no public page).
+SIGNIN_HINT = os.environ.get("SIGNIN_HINT", "https://mcp.s117.me/netcup")
 # How long write tools follow an async SCP task before returning it as is
 # (get_task reads it later). The Cloudflare MCP portal stops a call at 60 s.
 TASK_WAIT_SECONDS = int(os.environ.get("TASK_WAIT_SECONDS", "90"))
@@ -136,7 +143,7 @@ class TokenStore:
     async def refresh(self, client: httpx.AsyncClient) -> None:
         data = self.load()
         if not data:
-            raise AuthError("Not signed in to netcup. Sign in at https://mcp.s117.me/netcup.")
+            raise AuthError(f"Not signed in to netcup. Sign in at {SIGNIN_HINT}.")
         resp = await client.post(
             f"{OIDC}/token",
             data={"grant_type": "refresh_token", "client_id": CLIENT_ID, "refresh_token": data["refresh_token"]},
@@ -146,7 +153,7 @@ class TokenStore:
             if resp.status_code in (400, 401):
                 # invalid_grant: expired or revoked; a new sign-in is needed.
                 self.access_token = ""
-            raise AuthError(self.last_error + " Sign in again at https://mcp.s117.me/netcup.")
+            raise AuthError(f"{self.last_error} Sign in again at {SIGNIN_HINT}.")
         self.store(resp.json(), data)
 
     async def token(self, client: httpx.AsyncClient, force: bool = False) -> str:
@@ -605,21 +612,43 @@ def build_login_app() -> Starlette:
             Route("/auth/poll", auth_poll, methods=["POST"]),
             Route("/auth/logout", auth_logout, methods=["POST"]),
             Route("/auth/status", auth_status),
+            Route("/auth/keepalive", auth_keepalive, methods=["POST"]),
             Route("/healthz", healthz),
         ]
     )
 
 
+async def refresh_if_stale() -> str:
+    """Refresh the offline token once its last refresh is KEEPALIVE_SECONDS old."""
+    data = tokens.load()
+    if not data:
+        return "signed_out"
+    if time.time() - float(data.get("refreshed_at", 0)) < KEEPALIVE_SECONDS:
+        return "fresh"
+    try:
+        await tokens.token(client(), force=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("keepalive refresh failed: %s", exc)
+        return "failed"
+    log.info("keepalive refresh ok")
+    return "refreshed"
+
+
 async def keepalive() -> None:
-    """Refresh the offline token regularly so netcup's 30-day idle limit never hits."""
+    """Keep the offline token alive so netcup's 30-day idle limit never hits.
+
+    Checked by wall clock, not by one long sleep: on a VM that suspends (Fly
+    auto-suspend) the sleep timer stops while suspended, so a 12 h sleep could
+    span weeks. POST /auth/keepalive does the same check on demand.
+    """
     while True:
-        if tokens.load():
-            try:
-                await tokens.token(client(), force=True)
-                log.info("keepalive refresh ok")
-            except Exception as exc:  # noqa: BLE001
-                log.warning("keepalive refresh failed: %s", exc)
-        await asyncio.sleep(KEEPALIVE_SECONDS)
+        await refresh_if_stale()
+        await asyncio.sleep(KEEPALIVE_CHECK_SECONDS)
+
+
+async def auth_keepalive(_request: Request) -> JSONResponse:
+    result = await refresh_if_stale()
+    return JSONResponse({"result": result}, status_code=502 if result == "failed" else 200)
 
 
 async def main() -> None:
